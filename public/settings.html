@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6ef">
+  <meta name="description" content="VoiceFlow 名单与保存设置。">
+  <title>设置 · VoiceFlow</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/storage.js" defer></script>
+  <script src="/settings.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="VoiceFlow 首页">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>VoiceFlow</span>
+    </a>
+    <a class="text-link" href="/">返回整理</a>
+  </header>
+
+  <main class="page-shell settings-shell">
+    <section class="hero compact-hero">
+      <p class="eyebrow">你的整理习惯</p>
+      <h1>设置</h1>
+      <p class="hero-copy">名单用于纠正人名和术语。持久保存仅发生在当前浏览器，处理所需的发送范围见下方说明。</p>
+    </section>
+
+    <form id="settings-form" class="workspace settings-form">
+      <section class="settings-section">
+        <div class="settings-heading">
+          <div>
+            <h2>人名和常用术语</h2>
+            <p class="muted">可写正确写法、合法称呼、常见听错和使用边界。未确认的词请注明保持原样。</p>
+          </div>
+          <span class="local-badge">仅本机保存</span>
+        </div>
+        <label class="visually-hidden" for="names">人名和常用术语名单</label>
+        <textarea id="names" class="names-input" wrap="soft" spellcheck="false" maxlength="20000" placeholder="每行写一个人名或术语，可补充合法称呼、常见听错和适用上下文。"></textarea>
+        <p id="names-count" class="muted names-count"></p>
+      </section>
+
+      <section class="settings-section save-settings">
+        <div>
+          <h2>保存我的内容</h2>
+          <p class="muted">开启时，名单和复制产生的修改对保存在当前浏览器；关闭后，名单只保留到标签页关闭，不再保存新的修改对。</p>
+        </div>
+        <label class="switch">
+          <input id="save-content" type="checkbox">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span id="save-label">保存</span>
+        </label>
+      </section>
+
+      <p class="privacy-note">音频、识别原文和名单会发送给 AI Builder Space 用于本次处理；选择“保存”时，整理初稿、修改清单、编辑稿和名单仅在当前浏览器持久保存，选择“不保存”时不写入新的修改对，名单保留至标签页关闭，已有记录需手动清除。</p>
+      <button class="primary-button" type="submit">保存设置</button>
+      <p id="settings-status" class="success-message" role="status" hidden></p>
+    </form>
+
+    <section class="workspace data-section">
+      <div class="settings-heading">
+        <div>
+          <h2>已保存的修改对</h2>
+          <p id="pair-count" class="muted">当前浏览器保存了 0 组修改对。</p>
+        </div>
+        <span class="local-badge">仅本机保存</span>
+      </div>
+      <div class="data-actions">
+        <button id="export-button" class="secondary-button" type="button">导出 JSON</button>
+        <button id="clear-button" class="danger-button" type="button">清除保存的内容</button>
+      </div>
+      <p class="muted">导出包含整理初稿、修改清单、编辑稿和复制时间。关闭保存不会自动删除已有记录，可在这里清除。</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">VoiceFlow <span>·</span> 你的内容，由你掌握</footer>
+</body>
+</html>

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6ef">
+  <meta name="description" content="VoiceFlow：录音或上传音频，按你的名单整理成可直接使用的文字。">
+  <title>VoiceFlow · 说完，就是整理好的文字</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/storage.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="VoiceFlow 首页">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>VoiceFlow</span>
+    </a>
+    <a class="text-link" href="/settings">设置</a>
+  </header>
+
+  <main class="page-shell">
+    <section class="hero">
+      <p class="eyebrow">语音进，文字出</p>
+      <h1>说完，就是整理好的文字。</h1>
+      <p class="hero-copy">保留你的原话，清理停顿和重复，并按你的名单纠正人名与术语。</p>
+      <p class="privacy-note">音频、识别原文和名单会发送给 AI Builder Space 用于本次处理；选择“保存”时，整理初稿、修改清单、编辑稿和名单仅在当前浏览器持久保存，选择“不保存”时不写入新的修改对，名单保留至标签页关闭，已有记录需手动清除。</p>
+    </section>
+
+    <section class="workspace" aria-label="语音整理">
+      <div class="access-row">
+        <label for="access-key">访问口令</label>
+        <input id="access-key" type="password" autocomplete="current-password" placeholder="输入 VoiceFlow 访问口令" required>
+      </div>
+
+      <div class="capture-grid">
+        <div class="capture-panel">
+          <span class="step-label">01 · 直接录音</span>
+          <button id="record-button" class="record-button" type="button">
+            <span class="record-dot" aria-hidden="true"></span>
+            <span id="record-button-label">开始录音</span>
+          </button>
+          <p class="muted"><span id="recording-status" aria-live="polite">点击开始，再点一次结束并整理</span><span id="recording-time" aria-hidden="true"></span></p>
+        </div>
+
+        <div class="capture-panel upload-panel" id="drop-zone">
+          <span class="step-label">02 · 上传音频</span>
+          <input id="audio-file" class="visually-hidden" type="file" accept="audio/*,.m4a">
+          <label class="upload-button" for="audio-file">选择音频文件</label>
+          <p class="muted">支持常见音频格式，文件不超过 3 MB，也可以拖到这里</p>
+        </div>
+      </div>
+
+      <div id="processing" class="processing" hidden aria-live="polite">
+        <span class="spinner" aria-hidden="true"></span>
+        <div>
+          <strong id="processing-title">正在识别并整理</strong>
+          <p id="processing-detail" class="muted">识别语音，再按名单和整理规则纠错</p>
+        </div>
+      </div>
+      <p id="error-message" class="error-message" role="alert" hidden></p>
+      <a id="download-audio" class="download-link" hidden>下载未处理的音频</a>
+
+      <section id="output-section" class="output-section" hidden aria-label="整理结果">
+        <div class="output-header">
+          <div>
+            <span class="step-label">整理结果</span>
+                        <p id="result-meta" class="muted"></p>
+          </div>
+          <button id="copy-button" class="copy-button" type="button">复制</button>
+        </div>
+        <label class="visually-hidden" for="output-text">可编辑的整理结果</label>
+        <textarea id="output-text" wrap="soft" spellcheck="false" placeholder="整理好的文字会显示在这里，可以直接编辑。"></textarea>
+        <p id="save-mode" class="save-mode"></p>
+        <details id="changes-panel" class="changes-panel">
+          <summary>查看本次修改清单</summary>
+          <pre id="changes-text"></pre>
+        </details>
+      </section>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <footer class="site-footer">VoiceFlow <span>·</span> 原话保留，思路清晰</footer>
+</body>
+</html>
