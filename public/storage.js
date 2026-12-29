@@ -8,6 +8,7 @@
 }(typeof globalThis !== "undefined" ? globalThis : this, function createStorageApi() {
   const SETTINGS_KEY = "voiceflow.settings.v1";
   const PAIRS_KEY = "voiceflow.pairs.v1";
+  const PAIR_PREFIX = "voiceflow.pair.v1.";
   const SESSION_NAMES_KEY = "voiceflow.session-names.v1";
 
   function memoryStorage() {
@@ -23,6 +24,9 @@
       removeItem(key) {
         values.delete(key);
         return true;
+      },
+      keys() {
+        return [...values.keys()];
       },
     };
   }
@@ -76,7 +80,37 @@
           return false;
         }
       },
+      keys() {
+        const keys = new Set(fallback.keys());
+        if (native) {
+          try {
+            if (typeof native.keys === "function") {
+              for (const key of native.keys()) {
+                keys.add(key);
+              }
+            } else {
+              for (let index = 0; index < native.length; index += 1) {
+                keys.add(native.key(index));
+              }
+            }
+          } catch {
+            return [...keys];
+          }
+        }
+        return [...keys];
+      },
     };
+  }
+
+  function storageKeys(storage) {
+    if (typeof storage.keys === "function") {
+      return storage.keys();
+    }
+    const keys = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      keys.push(storage.key(index));
+    }
+    return keys;
   }
 
   function getBrowserStores(root) {
@@ -141,29 +175,59 @@
   }
 
   function getPairs(storage) {
-    const pairs = parseJson(storage.getItem(PAIRS_KEY), []);
-    return Array.isArray(pairs) ? pairs : [];
+    const legacy = parseJson(storage.getItem(PAIRS_KEY), []);
+    const pairs = Array.isArray(legacy) ? legacy.filter((pair) => pair && typeof pair === "object") : [];
+    const withoutId = [];
+    const byId = new Map();
+    for (const pair of pairs) {
+      if (pair.id) {
+        byId.set(String(pair.id), pair);
+      } else {
+        withoutId.push(pair);
+      }
+    }
+    const keys = storageKeys(storage).filter((key) => key && key.startsWith(PAIR_PREFIX)).sort();
+    for (const key of keys) {
+      const pair = parseJson(storage.getItem(key), null);
+      if (!pair || typeof pair !== "object") {
+        continue;
+      }
+      if (pair.id) {
+        byId.set(String(pair.id), pair);
+      } else {
+        withoutId.push(pair);
+      }
+    }
+    return [...withoutId, ...byId.values()];
   }
 
-  function appendPair(storage, original, edited, changes, now) {
+  function upsertPair(storage, pair, now) {
     const settings = getSettings(storage);
     if (!settings.saveContent) {
       return { saved: false, count: getPairs(storage).length };
     }
-    const pair = {
-      original: String(original || ""),
-      edited: String(edited || ""),
-      changes: String(changes || ""),
-      copiedAt: (now || new Date()).toISOString(),
+    const input = pair && typeof pair === "object" ? pair : {};
+    const requestedId = String(input.id || "");
+    const existing = requestedId
+      ? getPairs(storage).find((item) => item && typeof item === "object" && item.id === requestedId)
+      : null;
+    const timestamp = (now || new Date()).toISOString();
+    const record = {
+      id: requestedId || `pair_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
+      original: String(input.original || ""),
+      edited: String(input.edited || ""),
+      changes: String(input.changes || ""),
+      createdAt: String(existing && (existing.createdAt || existing.copiedAt) || timestamp),
+      savedAt: timestamp,
     };
-    const pairs = getPairs(storage);
-    pairs.push(pair);
-    const persisted = storage.setItem(PAIRS_KEY, JSON.stringify(pairs)) !== false;
-    return { saved: true, persistent: persisted, pair, count: pairs.length };
+    const persisted = storage.setItem(`${PAIR_PREFIX}${record.id}`, JSON.stringify(record)) !== false;
+    return { saved: true, persistent: persisted, pair: record, count: getPairs(storage).length };
   }
 
   function clearContent(storage, session) {
+    const pairKeys = storageKeys(storage).filter((key) => key && key.startsWith(PAIR_PREFIX));
     return [
+      ...pairKeys.map((key) => storage.removeItem(key)),
       storage.removeItem(PAIRS_KEY),
       storage.removeItem(SETTINGS_KEY),
       session.removeItem(SESSION_NAMES_KEY),
@@ -173,13 +237,14 @@
   return {
     SETTINGS_KEY,
     PAIRS_KEY,
+    PAIR_PREFIX,
     SESSION_NAMES_KEY,
-    appendPair,
     clearContent,
     getBrowserStores,
     getNames,
     getPairs,
     getSettings,
     saveSettings,
+    upsertPair,
   };
 }));

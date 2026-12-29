@@ -9,6 +9,9 @@ const REQUEST_WINDOW_MS = 60 * 60 * 1000;
 const rateLimits = new Map();
 
 function sendJson(res, statusCode, payload) {
+  if (res.destroyed || res.writableEnded) {
+    return;
+  }
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
@@ -40,7 +43,7 @@ function validateOrigin(req) {
 }
 
 function clientKey(req) {
-  return String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || (req.socket && req.socket.remoteAddress) || "unknown")
+  return String(req.headers["x-real-ip"] || (req.socket && req.socket.remoteAddress) || "unknown")
     .split(",", 1)[0]
     .trim();
 }
@@ -103,6 +106,9 @@ async function handler(req, res) {
     sendJson(res, 403, { error: "请求来源无效。" });
     return;
   }
+  const query = new URL(req.url || "/api/transcribe", "http://voiceflow.local").searchParams;
+  const stream = query.get("stream") === "1";
+  const verify = query.get("verify") === "1";
   const accessKey = String(process.env.VOICEFLOW_ACCESS_KEY || "");
   if (accessKey.length < 16) {
     sendJson(res, 503, { error: "服务器访问口令未配置或强度不足。" });
@@ -124,27 +130,78 @@ async function handler(req, res) {
     return;
   }
   entry.failures = [];
+  if (verify) {
+    sendJson(res, 200, { verified: true });
+    return;
+  }
   const requestWait = limitedFor(entry, "requests", REQUEST_LIMIT, REQUEST_WINDOW_MS);
   if (requestWait) {
     sendRateLimited(res, requestWait);
     return;
   }
   entry.requests.push(Date.now());
+  const requestController = new AbortController();
+  const onResponseClose = () => {
+    if (!res.writableEnded) {
+      requestController.abort();
+    }
+  };
+  if (typeof res.once === "function") {
+    res.once("close", onResponseClose);
+  }
   try {
     const body = await readJsonBody(req);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new IntakeError("请求格式无效。", 400);
     }
+    if (stream) {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      const sendEvent = (payload) => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.write(`${JSON.stringify(payload)}\n`);
+        }
+      };
+      try {
+        const result = await processAudio({
+          encodedAudio: body.audio,
+          mimeType: body.mimeType,
+          names: body.names,
+          onProgress: (stage) => sendEvent({ type: "stage", stage }),
+          signal: requestController.signal,
+        });
+        sendEvent({ type: "result", result });
+      } catch (error) {
+        if (!requestController.signal.aborted) {
+          const message = error instanceof IntakeError ? error.message : "处理失败，请稍后重试。";
+          sendEvent({ type: "error", error: message });
+        }
+      } finally {
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      }
+      return;
+    }
     const result = await processAudio({
       encodedAudio: body.audio,
       mimeType: body.mimeType,
       names: body.names,
+      signal: requestController.signal,
     });
     sendJson(res, 200, result);
   } catch (error) {
+    if (requestController.signal.aborted) {
+      return;
+    }
     const statusCode = error instanceof IntakeError ? error.statusCode : 500;
     const message = error instanceof IntakeError ? error.message : "处理失败，请稍后重试。";
     sendJson(res, statusCode, { error: message });
+  } finally {
+    if (typeof res.off === "function") {
+      res.off("close", onResponseClose);
+    }
   }
 }
 

@@ -3,30 +3,30 @@ const assert = require("node:assert/strict");
 const {
   CHANGES_MARK,
   RESULT_MARK,
-  IntakeError,
   buildCorrectionMessages,
   decodeAudio,
   extractTranscript,
-  parseCorrection,
+  normalizeChanges,
+  parseCleanedResponse,
   processAudio,
   repairSourceLineNumbers,
   validateChanges,
 } = require("../server/intake");
 
-test("parses the required result and change-list blocks", () => {
-  const parsed = parseCorrection(`${RESULT_MARK}\n第一句。\n\n第二句。\n${CHANGES_MARK}\n嗯，第一句 → 第一句 | 依据：整理规则第 2 条（原转写第 1 行）`);
-  assert.equal(parsed.cleaned, "第一句。\n\n第二句。");
-  assert.match(parsed.changes, /原转写第 1 行/);
+test("parses the production cleaned-text and change-list responses", () => {
+  const cleaned = parseCleanedResponse(`${RESULT_MARK}\n第一句。\n\n第二句。\n${CHANGES_MARK}\n嗯，第一句 → 第一句 | 依据：整理规则第 2 条（原转写第 1 行）`);
+  const changes = normalizeChanges(`${RESULT_MARK}\n第一句。\n${CHANGES_MARK}\n嗯，第一句 → 第一句 | 依据：整理规则第 2 条（原转写第 1 行）`);
+  assert.equal(cleaned, "第一句。\n\n第二句。");
+  assert.match(changes, /原转写第 1 行/);
 });
 
-test("accepts Chinese headings and defaults an empty change list", () => {
-  const parsed = parseCorrection("整理结果：\n保持原话。\n修改清单：\n");
-  assert.deepEqual(parsed, { cleaned: "保持原话。", changes: "无修改" });
+test("accepts plain production text and defaults an empty change list", () => {
+  assert.equal(parseCleanedResponse("保持原话。"), "保持原话。");
+  assert.equal(normalizeChanges(""), "无修改");
 });
 
-test("rejects a response without the result marker", () => {
-  assert.throws(() => parseCorrection(CHANGES_MARK + "\n无修改"), IntakeError);
-  assert.throws(() => parseCorrection("只有正文"), /整理结果格式不完整/);
+test("rejects an empty production cleaned response", () => {
+  assert.throws(() => parseCleanedResponse(`${RESULT_MARK}\n${CHANGES_MARK}\n无修改`), /整理结果为空/);
 });
 
 test("extracts plain text and segment responses", () => {
@@ -82,11 +82,14 @@ test("processes audio through ASR then correction without returning the raw tran
     delete process.env.AI_BUILDER_TOKEN;
   });
   process.env.AI_BUILDER_TOKEN = "synthetic-server-token";
+  const stages = [];
   const result = await processAudio({
     encodedAudio: Buffer.from("audio").toString("base64"),
     mimeType: "audio/webm",
     names: "",
+    onProgress: (stage) => stages.push(stage),
   });
+  assert.deepEqual(stages, ["transcribing", "correcting", "complete"]);
   assert.deepEqual(result, {
     text: "测试 12 月。",
     changes: "嗯，测试 12 月。 → 测试 12 月。 | 依据：整理规则第 2 条（原转写第 1 行）",
@@ -112,6 +115,26 @@ test("skips change-list generation when cleaning made no changes", async (t) => 
   process.env.AI_BUILDER_TOKEN = "synthetic-server-token";
   const result = await processAudio({ encodedAudio: Buffer.from("audio").toString("base64"), mimeType: "audio/webm", names: "" });
   assert.deepEqual(result, { text: "保持原话", changes: "无修改" });
+  assert.equal(calls, 2);
+});
+
+test("accepts paragraph-only formatting without generating a change list", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response(JSON.stringify({ text: "今天开会讨论预算然后散会" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "今天开会讨论预算\n\n然后散会" } }] }), { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    delete process.env.AI_BUILDER_TOKEN;
+  });
+  process.env.AI_BUILDER_TOKEN = "synthetic-server-token";
+  const result = await processAudio({ encodedAudio: Buffer.from("audio").toString("base64"), mimeType: "audio/webm", names: "" });
+  assert.deepEqual(result, { text: "今天开会讨论预算\n\n然后散会", changes: "无修改" });
   assert.equal(calls, 2);
 });
 
@@ -211,6 +234,76 @@ test("does not guess across repeated lines and verifies declared line positions"
     "整理\n整理",
     "原始 → 整理 | 依据：整理规则（原转写第 1 行）\n原始 → 整理 | 依据：整理规则（原转写第 2 行）",
   ));
+});
+
+test("allows expansion and partial replacements without rejecting retained source text", () => {
+  assert.doesNotThrow(() => validateChanges(
+    "Builder Space\n原始和原始",
+    "AI Builder Space\n整理和原始",
+    "Builder Space → AI Builder Space | 依据：术语纠错（原转写第 1 行）\n原始 → 整理 | 依据：示例规则（原转写第 2 行）",
+  ));
+});
+
+test("validates edits across paragraph splits and a later duplicate in the same line", () => {
+  assert.doesNotThrow(() => validateChanges(
+    "嗯，第一句。第二句。第三句。",
+    "第一句。\n\n第二句。\n\n第三句。",
+    "嗯，第一句。 → 第一句。 | 依据：整理规则第 3 条（原转写第 1 行）",
+  ));
+  assert.doesNotThrow(() => validateChanges(
+    "原始和原始",
+    "原始和整理",
+    "原始 → 整理 | 依据：示例规则（原转写第 1 行）",
+  ));
+});
+
+test("rejects extra edits and untracked additions missing from the change list", () => {
+  assert.throws(
+    () => validateChanges("原始\n保持", "整理\n额外", "原始 → 整理 | 依据：示例规则（原转写第 1 行）"),
+    /漏列了正文中的修改/,
+  );
+  assert.throws(
+    () => validateChanges("原始", "整理\n新增", "原始 → 整理 | 依据：示例规则（原转写第 1 行）"),
+    /漏列了正文中的修改/,
+  );
+});
+
+test("validates a whole-line deletion when the source occurrence count decreases", () => {
+  assert.doesNotThrow(() => validateChanges(
+    "重复\n重复",
+    "重复",
+    "重复 →  | 依据：删除紧挨重复句（原转写第 2 行）",
+  ));
+});
+
+test("aborts an in-flight upstream request instead of starting later stages", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  let calls = 0;
+  let requestSignal = null;
+  globalThis.fetch = (url, options) => {
+    calls += 1;
+    requestSignal = options.signal;
+    return new Promise((_, reject) => {
+      requestSignal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    delete process.env.AI_BUILDER_TOKEN;
+  });
+  process.env.AI_BUILDER_TOKEN = "synthetic-server-token";
+  const pending = processAudio({
+    encodedAudio: Buffer.from("audio").toString("base64"),
+    mimeType: "audio/webm",
+    names: "",
+    signal: controller.signal,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  controller.abort();
+  await assert.rejects(pending, (error) => error.statusCode === 499);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(calls, 1);
 });
 
 test("does not retry a permanent upstream 400 during cleaning", async (t) => {

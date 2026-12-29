@@ -100,24 +100,6 @@ function extractTranscript(payload) {
   return "";
 }
 
-function parseCorrection(text) {
-  const raw = String(text || "").trim();
-  const resultAt = raw.indexOf(RESULT_MARK);
-  const changesAt = raw.indexOf(CHANGES_MARK);
-  if (resultAt !== -1 && changesAt !== -1 && changesAt > resultAt) {
-    const cleaned = raw.slice(resultAt + RESULT_MARK.length, changesAt).trim();
-    const changes = raw.slice(changesAt + CHANGES_MARK.length).trim() || "无修改";
-    if (cleaned) {
-      return { cleaned, changes };
-    }
-  }
-  const loose = raw.match(/(?:^|\n)\s*(?:整理结果|【整理结果】)\s*[:：]?\s*\n([\s\S]*?)(?:\n)\s*(?:修改清单|【修改清单】)\s*[:：]?\s*(?:\n|$)([\s\S]*)$/);
-  if (loose && loose[1].trim()) {
-    return { cleaned: loose[1].trim(), changes: loose[2].trim() || "无修改" };
-  }
-  throw new IntakeError("整理结果格式不完整，请重试。", 502);
-}
-
 function namesPrompt(names) {
   const suppliedNames = String(names || "").trim();
   return suppliedNames || "（使用者未提供名单。不要猜测人名或术语。）";
@@ -147,11 +129,19 @@ function buildChangeMessages(rawTranscript, cleaned, names) {
   ];
 }
 
-async function upstreamJson(url, options, timeoutMs) {
+function throwIfCancelled(signal) {
+  if (signal && signal.aborted) {
+    throw new IntakeError("处理已取消。", 499, false);
+  }
+}
+
+async function upstreamJson(url, options, timeoutMs, signal) {
+  throwIfCancelled(signal);
   const controller = new AbortController();
+  const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: requestSignal });
     const body = await response.text();
     if (!response.ok) {
       const retryable = response.status === 429 || response.status >= 500;
@@ -169,6 +159,7 @@ async function upstreamJson(url, options, timeoutMs) {
       throw new IntakeError("识别或整理服务返回了无法读取的结果。", 502, true);
     }
   } catch (error) {
+    throwIfCancelled(signal);
     if (error instanceof IntakeError) {
       throw error;
     }
@@ -195,7 +186,7 @@ function apiKeyFromEnvironment() {
   throw new IntakeError("服务器尚未配置识别服务。", 503);
 }
 
-async function transcribeAudio(audio, mime, apiKey, timeoutMs) {
+async function transcribeAudio(audio, mime, apiKey, timeoutMs, signal) {
   const form = new FormData();
   form.append("language", "zh-CN");
   form.append("audio_file", new Blob([audio], { type: mime.upstreamType }), `recording.${mime.extension}`);
@@ -206,7 +197,7 @@ async function transcribeAudio(audio, mime, apiKey, timeoutMs) {
       Accept: "application/json",
     },
     body: form,
-  }, Math.min(30000, timeoutMs));
+  }, Math.min(30000, timeoutMs), signal);
   const transcript = extractTranscript(payload);
   if (!transcript) {
     throw new IntakeError("没有识别到清晰语音，请靠近麦克风重试。", 422);
@@ -243,21 +234,25 @@ function normalizeChanges(text) {
   return lines.join("\n") || "无修改";
 }
 
-function changePairs(changes) {
-  const pairs = [];
-  for (const rawLine of changes.split("\n")) {
-    const line = rawLine.trim().replace(/^[-•*]\s*/, "");
-    if (!line || line === "无修改" || !line.includes("→")) {
-      continue;
-    }
-    const [left, ...rest] = line.split("→");
-    const src = left.trim().replace(/^[「」"']+|[「」"']+$/g, "");
-    const dst = rest.join("→").split("|", 1)[0].trim().replace(/^[「」"']+|[「」"']+$/g, "");
-    if (src && dst && src !== dst) {
-      pairs.push([src, dst]);
-    }
+function parseChangeEntry(line) {
+  const [left, ...rest] = line.trim().replace(/^[-•*]\s*/, "").split("→");
+  const src = left.trim().replace(/^[「」"']+|[「」"']+$/g, "");
+  const dst = rest.join("→").split("|", 1)[0].trim().replace(/^[「」"']+|[「」"']+$/g, "");
+  const match = line.match(/原转写第\s*(\d+)\s*行/);
+  return { src, dst, lineNumber: match ? Number(match[1]) : 0 };
+}
+
+function countOccurrences(text, needle) {
+  if (!needle) {
+    return 0;
   }
-  return pairs;
+  let count = 0;
+  let at = text.indexOf(needle);
+  while (at !== -1) {
+    count += 1;
+    at = text.indexOf(needle, at + needle.length);
+  }
+  return count;
 }
 
 function repairSourceLineNumbers(changes, rawTranscript) {
@@ -286,9 +281,36 @@ function repairSourceLineNumbers(changes, rawTranscript) {
   }).join("\n");
 }
 
+function normalizeLayout(text) {
+  return String(text || "").replace(/\r\n/g, "\n").replace(/\n+/g, "").trim();
+}
+
+function matchesChangeEntries(rawLines, entries, cleaned) {
+  let variants = [rawLines];
+  for (const { src, dst, lineNumber } of entries) {
+    const next = [];
+    for (const lines of variants) {
+      const current = lines[lineNumber - 1];
+      let sourceAt = current.indexOf(src);
+      while (sourceAt !== -1) {
+        const candidate = lines.slice();
+        candidate[lineNumber - 1] = `${current.slice(0, sourceAt)}${dst}${current.slice(sourceAt + src.length)}`;
+        next.push(candidate);
+        if (next.length > 256) {
+          throw new IntakeError("修改清单的组合过多，请重试。", 502, true);
+        }
+        sourceAt = current.indexOf(src, sourceAt + src.length);
+      }
+    }
+    variants = next;
+  }
+  const normalizedCleaned = normalizeLayout(cleaned);
+  return variants.some((lines) => normalizeLayout(lines.join("\n")) === normalizedCleaned);
+}
+
 function validateChanges(rawTranscript, cleaned, changes) {
   const lines = changes.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (cleaned.trim() === rawTranscript.trim()) {
+  if (normalizeLayout(cleaned) === normalizeLayout(rawTranscript)) {
     if (changes !== "无修改") {
       throw new IntakeError("修改清单和整理结果不一致。", 502, true);
     }
@@ -300,28 +322,30 @@ function validateChanges(rawTranscript, cleaned, changes) {
   if (lines.some((line) => !line.includes("→") || !line.includes("依据"))) {
     throw new IntakeError("修改清单格式不完整。", 502, true);
   }
-  const rawLineCount = rawTranscript.split(/\r?\n/).length;
   const rawLines = rawTranscript.split(/\r?\n/);
-  for (const line of lines) {
-    const match = line.match(/原转写第\s*(\d+)\s*行/);
-    const lineNumber = match ? Number(match[1]) : 0;
-    const src = line.split("→", 1)[0].trim().replace(/^[-•*]\s*/, "").replace(/^[「」"']+|[「」"']+$/g, "");
-    if (!match || lineNumber < 1 || lineNumber > rawLineCount || !rawLines[lineNumber - 1].includes(src)) {
+  const entries = lines.map(parseChangeEntry);
+  for (const { src, lineNumber } of entries) {
+    if (!lineNumber || lineNumber < 1 || lineNumber > rawLines.length || !rawLines[lineNumber - 1].includes(src)) {
       throw new IntakeError("修改清单缺少有效的原转写行号。", 502, true);
     }
   }
-  const pairs = changePairs(changes);
-  if (!pairs.length) {
+  if (!entries.length || entries.some(({ src, dst }) => !src || src === dst)) {
     throw new IntakeError("修改清单没有可核对的修改。", 502, true);
   }
-  for (const [src, dst] of pairs) {
-    if (!rawTranscript.includes(src) || !cleaned.includes(dst) || cleaned.includes(src)) {
+  for (const { src, dst } of entries) {
+    const sourceCount = countOccurrences(rawTranscript, src);
+    const targetCount = countOccurrences(cleaned, src);
+    if (!sourceCount || (dst && !normalizeLayout(cleaned).includes(normalizeLayout(dst))) || (!dst && targetCount >= sourceCount)) {
       throw new IntakeError("修改清单与原文或整理结果对不上。", 502, true);
     }
   }
+  if (!matchesChangeEntries(rawLines, entries, cleaned)) {
+    throw new IntakeError("修改清单漏列了正文中的修改。", 502, true);
+  }
 }
 
-async function chatContent(messages, apiKey, timeoutMs) {
+async function chatContent(messages, apiKey, timeoutMs, signal) {
+  throwIfCancelled(signal);
   if (timeoutMs <= 0) {
     throw new IntakeError("处理超时，请换一段较短的录音再试。", 504);
   }
@@ -337,16 +361,17 @@ async function chatContent(messages, apiKey, timeoutMs) {
       temperature: 0,
       messages,
     }),
-  }, Math.min(15000, timeoutMs));
+  }, Math.min(25000, timeoutMs), signal);
   return payload && payload.choices && payload.choices[0] && payload.choices[0].message
     ? String(payload.choices[0].message.content || "")
     : "";
 }
 
-async function runModelStage(operation, deadline) {
+async function runModelStage(operation, deadline, signal) {
   const pauses = [250, 500, 1000, 2000, 2000];
   let lastError = null;
   for (let attempt = 0; attempt < 6; attempt += 1) {
+    throwIfCancelled(signal);
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       throw new IntakeError("处理超时，请换一段较短的录音再试。", 504);
@@ -354,6 +379,7 @@ async function runModelStage(operation, deadline) {
     try {
       return await operation(remaining);
     } catch (error) {
+      throwIfCancelled(signal);
       lastError = error;
       const retryable = error instanceof IntakeError
         && (error.retryable === true || (error.retryable === null && [429, 502, 504].includes(error.statusCode)));
@@ -364,39 +390,64 @@ async function runModelStage(operation, deadline) {
       if (!pause) {
         throw new IntakeError("处理超时，请换一段较短的录音再试。", 504);
       }
-      await new Promise((resolve) => setTimeout(resolve, pause));
+      await new Promise((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new IntakeError("处理已取消。", 499, false));
+        };
+        const timer = setTimeout(() => {
+          if (signal) {
+            signal.removeEventListener("abort", onAbort);
+          }
+          resolve();
+        }, pause);
+        if (signal) {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
     }
   }
   throw lastError;
 }
 
-async function correctTranscript(rawTranscript, names, apiKey, timeoutMs) {
+async function correctTranscript(rawTranscript, names, apiKey, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs;
   const cleaned = await runModelStage(async (remaining) => {
-    const reply = await chatContent(buildCorrectionMessages(rawTranscript, names), apiKey, remaining);
+    const reply = await chatContent(buildCorrectionMessages(rawTranscript, names), apiKey, remaining, signal);
     return parseCleanedResponse(reply);
-  }, deadline);
-  if (cleaned.trim() === rawTranscript.trim()) {
+  }, deadline, signal);
+  if (normalizeLayout(cleaned) === normalizeLayout(rawTranscript)) {
     return { cleaned, changes: "无修改" };
   }
   return runModelStage(async (remaining) => {
-    const reply = await chatContent(buildChangeMessages(rawTranscript, cleaned, names), apiKey, remaining);
+    const reply = await chatContent(buildChangeMessages(rawTranscript, cleaned, names), apiKey, remaining, signal);
     const changes = repairSourceLineNumbers(normalizeChanges(reply), rawTranscript);
     validateChanges(rawTranscript, cleaned, changes);
     return { cleaned, changes };
-  }, deadline);
+  }, deadline, signal);
 }
 
-async function processAudio({ encodedAudio, mimeType, names }) {
+async function processAudio({ encodedAudio, mimeType, names, onProgress, signal }) {
   const normalizedNames = String(names || "").trim();
   if (normalizedNames.length > MAX_NAMES_CHARS) {
     throw new IntakeError("名单内容过长，请控制在 20000 字以内。", 413);
   }
   const { audio, mime } = decodeAudio(encodedAudio, mimeType);
   const apiKey = apiKeyFromEnvironment();
+  const report = (stage) => {
+    if (typeof onProgress === "function") {
+      onProgress(stage);
+    }
+  };
   const deadline = Date.now() + 55000;
-  const rawTranscript = await transcribeAudio(audio, mime, apiKey, deadline - Date.now());
-  const { cleaned, changes } = await correctTranscript(rawTranscript, normalizedNames, apiKey, deadline - Date.now());
+  throwIfCancelled(signal);
+  report("transcribing");
+  const rawTranscript = await transcribeAudio(audio, mime, apiKey, deadline - Date.now(), signal);
+  throwIfCancelled(signal);
+  report("correcting");
+  const { cleaned, changes } = await correctTranscript(rawTranscript, normalizedNames, apiKey, deadline - Date.now(), signal);
+  throwIfCancelled(signal);
+  report("complete");
   return { text: cleaned, changes };
 }
 
@@ -413,7 +464,8 @@ module.exports = {
   decodeAudio,
   extractTranscript,
   normalizeMimeType,
-  parseCorrection,
+  normalizeChanges,
+  parseCleanedResponse,
   repairSourceLineNumbers,
   processAudio,
   validateChanges,
