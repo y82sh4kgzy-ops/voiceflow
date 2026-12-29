@@ -5,17 +5,18 @@ VoiceFlow turns short recordings or uploaded audio into editable Chinese transcr
 ## Features
 
 - Microphone recording, file selection, and drag-and-drop upload
-- Editable cleaned transcript with a copy button
-- Original cleaned output and the current edited version saved as a pair on each copy
+- Real processing-stage updates, cancellation, and retry with the original audio
+- Editable cleaned transcript with auto-growing text and a copy button
+- Original cleaned output and the current edited version saved as one updating pair when the user copies
 - User-managed names and terminology on a separate settings page
 - Save / no-save mode, JSON export, and local data deletion
-- Server-side AI credentials and an independent access key
+- Server-side AI credentials and an independent access key with explicit verification
 
 ## Privacy model
 
-Audio, raw recognition transcripts, and user-supplied names are sent to AI Builder Space for speech recognition and text correction. VoiceFlow does not run a content database. Names, cleaned originals, change lists, edited text, and copy timestamps are persistently stored in the current browser only when save mode is enabled.
+Audio, raw recognition transcripts, and user-supplied names are sent to AI Builder Space for speech recognition and text correction. VoiceFlow does not run a content database. Names, cleaned originals, change lists, edited text, and save timestamps are persistently stored in the current browser only when save mode is enabled.
 
-In no-save mode, names are kept in session storage until the tab closes and new copy pairs are not written. Existing saved pairs remain available until the user clears them on the settings page. The access key is kept in session storage. If browser storage is unavailable, VoiceFlow uses page-local memory and tells the user that changes are not persistent.
+In no-save mode, names are kept in session storage until the tab closes and new pairs are not written. Existing saved pairs remain available until the user clears them on the settings page. The access key is kept in session storage. If browser storage is unavailable, VoiceFlow uses page-local memory and tells the user that changes are not persistent.
 
 Audio is limited to 3 MB per request. Supported inputs include M4A, MP3, WAV, AAC, OGG, FLAC, and WebM, subject to browser support.
 
@@ -44,7 +45,7 @@ npm run check
 npm test
 ```
 
-The tests are offline and use synthetic text and audio bytes. They cover API authorization, request validation, ASR and correction parsing, the exact public file allowlist, browser credential isolation, pair storage, and no-save behavior.
+The tests are offline and use synthetic text and audio bytes. They cover API authorization and access-key verification, request validation, streamed processing stages, client-disconnect cancellation, ASR and correction parsing, change-list coverage and deletion boundaries, the exact public file allowlist, browser credential isolation, copy-triggered pair persistence and deduplication, and no-save behavior.
 
 ## Deploy
 
